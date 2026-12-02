@@ -4,3 +4,7 @@ __pycache__/
 .DS_Store
 processes.local.json
 *.app/
+
+# PyInstaller build outputs
+/build/
+/dist/
