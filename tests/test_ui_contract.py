@@ -54,8 +54,10 @@ class UiContractTests(unittest.TestCase):
     def test_console_title_and_rounded_controls_are_declared(self):
         self.assertIn('self.title("集成终端控制台")', self.source)
         self.assertIn('RoundedButton(top, text="", command=self._toggle_process_list_window', self.source)
-        self.assertIn('RoundedButton(top, text="新建分组"', self.source)
-        self.assertIn('RoundedButton(top, text="添加进程"', self.source)
+        self.assertIn('add_canvas = tk.Canvas(top', self.source)
+        self.assertIn('add_scrollbar = ttk.Scrollbar(top, orient="horizontal"', self.source)
+        self.assertIn('add_canvas.grid(row=1, column=0, columnspan=3', self.source)
+        self.assertIn('add_scrollbar.grid(row=2, column=0, columnspan=3', self.source)
         self.assertIn('icon="plus"', self.source)
         self.assertIn('icon="pin"', self.source)
         self.assertIn("FA_ICON_DIR", self.source)
@@ -128,8 +130,7 @@ class UiContractTests(unittest.TestCase):
                     button = window.start_button
                     title = window._ui_widgets["integrated_label"]
                     self.assertFalse(str(title.cget("font")), "Global option database must not override the title style")
-                    expected = module.tkfont.Font(root=window, family=module.button_font(window)[0], size=8)
-                    self.assertEqual(button._font.metrics("linespace"), expected.metrics("linespace"))
+                    self.assertGreaterEqual(button._font.cget("size"), 16)
                     self.assertGreater(title.winfo_height(), button._font.metrics("linespace"))
                     old_size = button._icon_size
                     button._font.configure(size=button._font.cget("size") + 8)
@@ -219,7 +220,7 @@ class UiContractTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_long_press_shows_restart_and_waits_for_release(self):
+    def test_long_press_replaces_icon_and_restarts_at_full_progress(self):
         spec = importlib.util.spec_from_file_location("integrated_term_long_press", APP)
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
@@ -241,16 +242,17 @@ class UiContractTests(unittest.TestCase):
             labels = [button.itemcget(item, "text") for item in button.find_all() if button.type(item) == "text"]
             self.assertIn("全部重启", labels)
             self.assertTrue(button.find_withtag("long-press-progress"))
+            self.assertEqual(button.find_withtag("long-press-progress")[0], button.find_all()[-2])
             button._release(None)
-            self.assertEqual((clicked, restarted), ([], []))
+            self.assertEqual((clicked, restarted), ([True], []))
 
             button._press_started = time.monotonic() - 0.05
             button._release(None)
-            self.assertEqual(clicked, [True])
+            self.assertEqual(clicked, [True, True])
 
             button._press_started = time.monotonic() - 1.0
             button._schedule_long_press()
-            self.assertEqual(restarted, [])
+            self.assertEqual(restarted, [True])
             button._release(None)
             self.assertEqual(restarted, [True])
         finally:

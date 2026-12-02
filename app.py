@@ -41,12 +41,18 @@ from version import VERSION_STRING
 
 
 def ui_font(widget, size=11, weight="normal", fixed=False):
-    """Use the platform's real Tk family and point sizes; retain native DPI scaling."""
+    """Use a readable font scaled from the physical screen dimensions."""
     base = tkfont.nametofont("TkFixedFont" if fixed else "TkDefaultFont", root=widget)
     native_size = base.cget("size")
     if native_size < 0:
         native_size = round(abs(native_size) / float(widget.tk.call("tk", "scaling")))
-    return (base.cget("family"), max(9, round((max(11, native_size) + size - 11) * 0.82)), weight)
+    screen_width = max(widget.winfo_screenwidth(), 1440)
+    screen_height = max(widget.winfo_screenheight(), 900)
+    scale = min(screen_width / 1440, screen_height / 900)
+    scale = min(1.35, max(0.9, scale))
+    # The ordinary 11pt UI request maps to a comfortable 16pt baseline.
+    requested = max(16, 16 + (size - 11), native_size)
+    return (base.cget("family"), max(14, round(requested * scale)), weight)
 
 
 def measured_font(widget, specification):
@@ -60,8 +66,8 @@ def measured_font(widget, specification):
 
 
 def button_font(widget, weight="normal"):
-    family, _size, _ = ui_font(widget)
-    return (family, 8, weight)
+    family, size, _ = ui_font(widget, 11, weight)
+    return (family, size, weight)
 
 
 def title_font(widget):
@@ -534,7 +540,7 @@ class RoundedButton(tk.Canvas):
     def _draw(self, hover=False):
         line = self._font.metrics("linespace")
         labels = [self._text, self._long_press_text] if self._long_press_command else [self._text]
-        self._icon_size = min((18, 24, 30, 36, 42, 48, 54, 60, 72), key=lambda size: abs(size - line * 0.8))
+        self._icon_size = min((18, 24, 30, 36, 42, 48, 54, 60, 72), key=lambda size: abs(size - line * 0.95))
         self._icon_gap = max(8, round(line * 0.2))
         icon_space = self._icon_size + self._icon_gap if self._icon else 0
         self._width = max(self._minimum_width, max(self._font.measure(t) for t in labels) + icon_space + 28)
@@ -562,19 +568,25 @@ class RoundedButton(tk.Canvas):
             and enabled
             and press_elapsed >= self._long_press_intent_ms
         )
+        display_text = self._long_press_text if pressing else self._text
         if pressing:
             progress = min(1.0, max(0.0, press_elapsed - self._long_press_intent_ms) / (self._long_press_ms - self._long_press_intent_ms))
-            size = 16
-            left = self._width - size - 5
+            # The progress indicator occupies the regular action-icon slot so
+            # the button does not grow a second visual layer at its right edge.
+            size = max(14, self._icon_size - 2) if self._icon else 16
+            icon_width = self._icon_size if self._icon else 0
+            text_width = self._font.measure(display_text)
+            content_width = text_width + (icon_width + self._icon_gap if self._icon and display_text else icon_width)
+            content_left = (self._width - content_width) / 2
+            left = content_left + (icon_width - size) / 2
             top = (self._height - size) / 2
             self.create_arc(left, top, left + size, top + size, start=90, extent=-360 * progress,
                             style="arc", outline="#ffffff", width=2, tags="long-press-progress")
-        display_text = self._long_press_text if pressing else self._text
         icon_width = self._icon_size if self._icon else 0
         text_width = self._font.measure(display_text)
         content_width = text_width + (icon_width + self._icon_gap if self._icon and display_text else icon_width)
         content_left = (self._width - content_width) / 2
-        if self._icon:
+        if self._icon and not pressing:
             self._draw_icon(self._icon, content_left + icon_width / 2, self._height / 2, foreground)
         text_x = content_left + (icon_width + self._icon_gap if self._icon and display_text else 0) + text_width / 2
         self.create_text(text_x, self._height / 2, text=display_text, fill=foreground, font=self._font)
@@ -610,7 +622,9 @@ class RoundedButton(tk.Canvas):
         if elapsed >= self._long_press_ms:
             self._long_press_fired = True
             self._press_after = None
+            self._press_started = None
             self._draw()
+            self._long_press_command()
             return
         self._draw()
         self._press_after = self.after(30, self._schedule_long_press)
@@ -626,7 +640,10 @@ class RoundedButton(tk.Canvas):
         if was_pressed and self._enabled:
             if self._long_press_fired:
                 self._long_press_command()
-            elif elapsed < self._long_press_intent_ms:
+            else:
+                # A release before the restart threshold remains a responsive
+                # ordinary stop/start click. Only a completed hold is reserved
+                # for restart.
                 self._command()
         self._long_press_fired = False
 
@@ -1653,6 +1670,7 @@ class App(tk.Tk):
         self.process_terminal_status: ttk.Label | None = None
         self._ui_widgets: dict[str, object] = {}
         self._floating_tree_map: dict[str, object] = {}
+        self._closing = False
         self._build_ui()
         self._load_specs()
         self.after(100, self._tick)
@@ -1771,19 +1789,45 @@ class App(tk.Tk):
         top = tk.Frame(left_content, bg="#ffffff")
         top.pack(fill="x", pady=(0, 10))
         self._ui_widgets["process_list_label"] = ttk.Label(top, text=self._t("process_list"), style="SectionTitle.TLabel")
-        self._ui_widgets["process_list_label"].pack(side="left")
-        RoundedButton(top, text="", command=self._toggle_process_list_window, width=38, icon="pin").pack(side="right", padx=(6, 0))
-        # RoundedButton(top, text="添加进程", command=self._add, width=108, icon="plus")
-        toolbar = tk.Frame(left_content, bg="#ffffff")
-        toolbar.pack(fill="x", pady=(0, 10))
-        self._ui_widgets["workflow_button"] = RoundedButton(toolbar, text=self._t("add_workflow"), command=self._add_workflow, width=108, icon="plus")
-        self._ui_widgets["workflow_button"].pack(side="right", padx=(6, 0))
-        self._ui_widgets["add_button"] = RoundedButton(toolbar, text=self._t("add_process"), command=self._add, width=108, icon="plus")
-        self._ui_widgets["add_button"].pack(side="right", padx=(6, 0))
-        # RoundedButton(top, text="新建分组", command=self._add_group, width=108, icon="plus")
-        self._ui_widgets["group_button"] = RoundedButton(toolbar, text=self._t("new_group"), command=self._add_group, width=108, icon="plus")
-        self._ui_widgets["group_button"].pack(side="right")
-        self.tree = ttk.Treeview(left_content, columns=("gui", "state", "pid"), show="tree headings", selectmode="extended")
+        top.columnconfigure(0, weight=1)
+        self._ui_widgets["process_list_label"].grid(row=0, column=0, sticky="w")
+        self._ui_widgets["pin_button"] = RoundedButton(top, text="", command=self._toggle_process_list_window, width=38, icon="pin")
+        self._ui_widgets["pin_button"].grid(row=0, column=2, sticky="e", padx=(6, 0))
+        add_canvas = tk.Canvas(top, height=38, bg="#ffffff", highlightthickness=0, bd=0)
+        add_inner = tk.Frame(add_canvas, bg="#ffffff")
+        add_window = add_canvas.create_window((0, 0), window=add_inner, anchor="nw")
+        self._ui_widgets["workflow_button"] = RoundedButton(add_inner, text=self._t("add_workflow"), command=self._add_workflow, width=108, icon="plus")
+        self._ui_widgets["add_button"] = RoundedButton(add_inner, text=self._t("add_process"), command=self._add, width=108, icon="plus")
+        self._ui_widgets["group_button"] = RoundedButton(add_inner, text=self._t("new_group"), command=self._add_group, width=108, icon="plus")
+        for button in (self._ui_widgets["workflow_button"], self._ui_widgets["add_button"], self._ui_widgets["group_button"]):
+            button.pack(side="left", padx=(6, 0))
+        add_scrollbar = ttk.Scrollbar(top, orient="horizontal", command=add_canvas.xview)
+        add_canvas.configure(xscrollcommand=add_scrollbar.set)
+
+        def refresh_add_canvas(_event=None):
+            add_inner.update_idletasks()
+            add_canvas.configure(scrollregion=add_canvas.bbox("all"))
+
+        add_inner.bind("<Configure>", refresh_add_canvas)
+
+        def layout_process_actions(_event=None):
+            top.update_idletasks()
+            required = self._ui_widgets["pin_button"].winfo_reqwidth() + add_inner.winfo_reqwidth() + 18
+            if top.winfo_width() >= required:
+                add_canvas.grid(row=0, column=1, sticky="e", padx=(6, 0))
+                add_scrollbar.grid_remove()
+                add_canvas.configure(width=add_inner.winfo_reqwidth())
+            else:
+                add_canvas.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+                add_scrollbar.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(2, 0))
+                add_canvas.configure(width=max(1, top.winfo_width() - self._ui_widgets["process_list_label"].winfo_reqwidth() - self._ui_widgets["pin_button"].winfo_reqwidth() - 18))
+            add_canvas.coords(add_window, 0, 0)
+            refresh_add_canvas()
+
+        top.bind("<Configure>", layout_process_actions)
+        list_body = tk.Frame(left_content, bg="#ffffff")
+        list_body.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(list_body, columns=("gui", "state", "pid"), show="tree headings", selectmode="extended")
         self._style_tree_arrows()
         self.tree.tag_configure("running", foreground="#18864b", background="#effaf3")
         self.tree.tag_configure("idle", foreground="#243954")
@@ -1796,7 +1840,7 @@ class App(tk.Tk):
         self.tree.column("gui", width=48, stretch=False, anchor="center")
         self.tree.column("state", width=90, stretch=False)
         self.tree.column("pid", width=75, stretch=False)
-        self.tree.pack(fill="both", expand=True, padx=4, pady=4)
+        self.tree.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
         self.tree.bind("<<TreeviewSelect>>", self._select)
         self.tree.bind("<Command-a>", self._select_all_processes)
         self.tree.bind("<Control-a>", self._select_all_processes)
@@ -1810,8 +1854,10 @@ class App(tk.Tk):
         self.tree.bind("<ButtonRelease-1>", self._drag_end)
         self.tree.bind("<<TreeviewOpen>>", self._group_opened)
         self.tree.bind("<<TreeviewClose>>", self._group_closed)
-        actions = ttk.Frame(left_content, style="Panel.TFrame")
-        actions.pack(fill="x", pady=(12, 0))
+        actions = ttk.Frame(list_body, style="Panel.TFrame")
+        actions.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        list_body.rowconfigure(0, weight=1)
+        list_body.columnconfigure(0, weight=1)
         self.start_button = RoundedButton(actions, text=self._t("start"), command=self._toggle_processes, width=112, accent=True, icon="play", long_press_command=self._restart_processes)
         self.start_button.pack(side="left")
         self.gui_button = RoundedButton(actions, text=self._t("auto"), command=self._toggle_gui, width=112, icon="monitor")
@@ -1945,7 +1991,7 @@ class App(tk.Tk):
     def _dialog_parent(self):
         """Keep dialogs attached to whichever console view is currently visible."""
         floating = self.__dict__.get("process_list_window")
-        if floating is not None and floating.winfo_exists():
+        if floating is not None and floating.winfo_exists() and floating.state() != "withdrawn":
             return floating
         return self
 
@@ -2962,16 +3008,24 @@ class App(tk.Tk):
         self.after(100, self._tick)
 
     def _close(self):
+        # macOS can deliver the native Quit command again while the themed
+        # confirmation dialog is inside ``wait_window``. Without a guard each
+        # event re-enters this method and nests another modal wait forever.
+        if self.__dict__.get("_closing", False):
+            return "break"
+        self._closing = True
         running = [item for item in self.manager.items if item.running]
         if running and not messagebox.askyesno(
             self._t("exiting"),
             self._t("confirm_exit"),
             parent=self._dialog_parent(),
         ):
-            return
+            self._closing = False
+            return "break"
         self.manager.stop_all_and_wait()
         self._save_config()
         self.destroy()
+        return "break"
 
 
 if __name__ == "__main__":
