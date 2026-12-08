@@ -55,7 +55,7 @@ class UiContractTests(unittest.TestCase):
         self.assertIn('self.title("集成终端控制台")', self.source)
         self.assertIn('RoundedButton(top, text="", command=self._toggle_process_list_window', self.source)
         self.assertIn('add_canvas = tk.Canvas(top', self.source)
-        self.assertIn('add_scrollbar = ttk.Scrollbar(top, orient="horizontal"', self.source)
+        self.assertIn('add_scrollbar = RoundedScrollbar(top, orient="horizontal"', self.source)
         self.assertIn('add_canvas.grid(row=1, column=0, columnspan=3', self.source)
         self.assertIn('add_scrollbar.grid(row=2, column=0, columnspan=3', self.source)
         self.assertIn('icon="plus"', self.source)

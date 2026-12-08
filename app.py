@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -49,10 +50,11 @@ def ui_font(widget, size=11, weight="normal", fixed=False):
     screen_width = max(widget.winfo_screenwidth(), 1440)
     screen_height = max(widget.winfo_screenheight(), 900)
     scale = min(screen_width / 1440, screen_height / 900)
-    scale = min(1.35, max(0.9, scale))
-    # The ordinary 11pt UI request maps to a comfortable 16pt baseline.
-    requested = max(16, 16 + (size - 11), native_size)
-    return (base.cget("family"), max(14, round(requested * scale)), weight)
+    scale = min(1.25, max(0.9, scale))
+    # Tk already accounts for Windows display DPI. Scale the requested logical
+    # size once more only for unusually large or small screens.
+    requested = max(size, native_size)
+    return (base.cget("family"), max(10, round(requested * scale)), weight)
 
 
 def measured_font(widget, specification):
@@ -79,11 +81,13 @@ APP_DIR = Path(__file__).resolve().parent
 BUNDLED_CONFIG_PATH = APP_DIR / "processes.json"
 
 
-def child_environment() -> dict[str, str]:
+def child_environment(uv_path: Path | None = None) -> dict[str, str]:
     """Prevent the frozen Tk runtime from contaminating launched applications."""
     environment = os.environ.copy()
     environment.pop("TCL_LIBRARY", None)
     environment.pop("TK_LIBRARY", None)
+    if uv_path is not None:
+        environment["PATH"] = os.pathsep.join((str(uv_path.parent), environment.get("PATH", "")))
     return environment
 
 
@@ -98,6 +102,7 @@ def user_config_path(target: str | None = None) -> Path:
 
 
 CONFIG_PATH = user_config_path() if getattr(sys, "frozen", False) else BUNDLED_CONFIG_PATH
+UV_PATH_FILE = user_config_path().with_name("uv-path.txt")
 FA_ICON_DIR = APP_DIR / "assets" / "icons" / "fa"
 ANSI_CSI = re.compile(r"\x1b\[([0-9;]*)m")
 PLATFORM_BLOCK = re.compile(r"(?ms)^\[(windows|macos|ubuntu|linux|default)\]\s*\n(.*?)(?=^\[(?:windows|macos|ubuntu|linux|default)\]\s*$|\Z)")
@@ -106,7 +111,7 @@ PLATFORM_BLOCK = re.compile(r"(?ms)^\[(windows|macos|ubuntu|linux|default)\]\s*\
 UI_TEXT = {
     "zh": {
         "app_title": "集成终端控制台", "integrated": "集成终端", "console": "控制台",
-        "set_root": "设置根目录", "import_config": "导入配置", "export_config": "保存配置",
+        "set_root": "设置根目录", "set_uv": "设置 uv", "import_config": "导入配置", "export_config": "保存配置",
         "process_list": "进程列表", "add_process": "添加进程", "add_workflow": "添加工作流", "new_group": "新建分组",
         "name": "名称", "gui": "界面", "state": "状态", "output": "终端输出",
         "start": "启动", "stop": "终止", "start_group": "启动分组", "stop_group": "终止分组",
@@ -131,7 +136,7 @@ UI_TEXT = {
     },
     "en": {
         "app_title": "Integrated Terminal Cockpit", "integrated": "Integrated Terminal", "console": "Cockpit",
-        "set_root": "Set Root", "import_config": "Import Config", "export_config": "Save Config",
+        "set_root": "Set Root", "set_uv": "Set uv", "import_config": "Import Config", "export_config": "Save Config",
         "process_list": "Processes", "add_process": "Add Process", "add_workflow": "Add Workflow", "new_group": "New Group",
         "name": "Name", "gui": "GUI", "state": "State", "output": "Terminal Output",
         "start": "Start", "stop": "Stop", "start_group": "Start Group", "stop_group": "Stop Group",
@@ -211,12 +216,37 @@ def translate_command(command: str, target: str | None = None) -> str:
     selected = selected.replace("\\\n", " ")
     if target != "windows":
         return selected.strip()
+    selected = selected.replace("`\n", " ")
     selected = re.sub(r"(?<![A-Za-z]):?~/", "%USERPROFILE%/", selected)
     selected = re.sub(r"/(?:Users|home)/[^/\s]+", "%USERPROFILE%", selected)
-    selected = re.sub(r"(?m)^\s*cd\s+(.+?)\s*$", lambda match: f'cd /d "{match.group(1).strip().strip(chr(34))}"', selected)
+    # A failed standalone cd must stop the batch before the next command.
+    selected = re.sub(
+        r'(?im)^[ \t]*cd[ \t]+(?:/d[ \t]+)?(?P<path>"[^"\n]+"|[^&|<>"\n]+?)[ \t]*$',
+        lambda match: f'cd /d "{match["path"].strip().strip(chr(34))}" || exit /b 1',
+        selected,
+    )
     selected = re.sub(r"\benv\s+-u\s+([A-Za-z_][A-Za-z0-9_]*)\s+", r'set "\1=" && ', selected)
     selected = re.sub(r"(?m)^\s*export\s+([A-Za-z_][A-Za-z0-9_]*)=(.*?)\s*$", r'set "\1=\2"', selected)
     return selected.strip()
+
+
+def resolve_command_directories(command: str, root_dir: Path) -> str:
+    """Resolve moved project paths while preserving the configured command."""
+    def replace(match: re.Match[str]) -> str:
+        raw = match.group("path").strip().strip('"')
+        candidate = (root_dir / Path(raw.replace("\\", os.sep))).resolve()
+        if candidate.exists():
+            return match.group(0)
+        fallback = root_dir / Path(raw.replace("\\", "/")).name
+        if fallback.is_dir():
+            return match.group(0).replace(raw, fallback.name)
+        return match.group(0)
+
+    return re.sub(
+        r'(?im)^[ \t]*cd[ \t]+(?:/d[ \t]+)?(?P<path>"[^"\n]+"|[^&|<>"\n]+?)[ \t]*$',
+        replace,
+        command,
+    )
 
 
 def command_with_language(command: str, lang: str, target: str | None = None) -> str:
@@ -450,7 +480,10 @@ class PlatformRuntime:
 
     def popen_kwargs(self) -> dict:
         if self.is_windows:
-            return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+            return {"creationflags": (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )}
         return {"start_new_session": True}
 
 
@@ -591,6 +624,7 @@ class RoundedButton(tk.Canvas):
         text_x = content_left + (icon_width + self._icon_gap if self._icon and display_text else 0) + text_width / 2
         self.create_text(text_x, self._height / 2, text=display_text, fill=foreground, font=self._font)
 
+
     def _draw_icon(self, icon, cx, cy, color):
         """Load a pre-rendered Font Awesome glyph through Tk itself."""
         variant = "white" if color == "#ffffff" else ("muted" if color == "#a8b4c1" else "dark")
@@ -660,6 +694,54 @@ class RoundedButton(tk.Canvas):
             self._enabled = kwargs.pop("state") != "disabled"
         super().configure(**kwargs)
         self._draw()
+
+
+class RoundedScrollbar(tk.Canvas):
+    """Canvas scrollbar with the same rounded visual language as the buttons."""
+
+    def __init__(self, parent, *, command, orient="horizontal", thickness=12):
+        self._command = command
+        self._orient = orient
+        self._first, self._last, self._drag_offset = 0.0, 1.0, 0.0
+        background = parent.cget("background") if hasattr(parent, "cget") else "#ffffff"
+        super().__init__(parent, height=thickness, bg=background, highlightthickness=0, bd=0, cursor="hand2")
+        self.bind("<Configure>", self._draw)
+        self.bind("<Button-1>", self._press)
+        self.bind("<B1-Motion>", self._drag)
+
+    def set(self, first, last):
+        self._first, self._last = float(first), float(last)
+        self._draw()
+
+    def _thumb_bounds(self):
+        track = max(1, self.winfo_width() - 4)
+        start = 2 + self._first * track
+        end = min(self.winfo_width() - 2, max(start + 28, 2 + self._last * track))
+        return start, end
+
+    def _draw(self, _event=None):
+        self.delete("all")
+        width, height = max(1, self.winfo_width()), max(1, self.winfo_height())
+        center, radius = height / 2, min(4, height / 2)
+        self.create_rectangle(4, center - radius, width - 4, center + radius, fill="#e2eaf2", outline="")
+        start, end = self._thumb_bounds()
+        radius = min(5, height / 2)
+        self.create_rectangle(start + radius, center - radius, end - radius, center + radius, fill="#9fb4c9", outline="")
+        self.create_oval(start, center - radius, start + radius * 2, center + radius, fill="#9fb4c9", outline="")
+        self.create_oval(end - radius * 2, center - radius, end, center + radius, fill="#9fb4c9", outline="")
+
+    def _press(self, event):
+        start, end = self._thumb_bounds()
+        if start <= event.x <= end:
+            self._drag_offset = event.x - start
+        else:
+            self._command("scroll", -1 if event.x < start else 1, "pages")
+
+    def _drag(self, event):
+        track = max(1, self.winfo_width() - 4)
+        span = self._last - self._first
+        first = min(1.0 - span, max(0.0, (event.x - self._drag_offset - 2) / track))
+        self._command("moveto", first)
 
 
 class RoundedPanel(tk.Frame):
@@ -1003,6 +1085,7 @@ class ProcessManager:
         self.root_dir = root_dir
         self.runtime = PlatformRuntime()
         self.on_event = on_event
+        self.uv_path = Path(UV_PATH_FILE.read_text(encoding="utf-8").strip()) if UV_PATH_FILE.is_file() else None
         self.lang = lang
         self.groups: list[ProcessGroup] = [ProcessGroup("无分组", locked=True)]
         self.events: queue.Queue[tuple[str, ManagedProcess, str | None, int]] = queue.Queue()
@@ -1053,24 +1136,41 @@ class ProcessManager:
         self.root_dir.mkdir(parents=True, exist_ok=True)
         try:
             expanded = expand_macro_command(item.spec.command, [candidate.spec for candidate in self.items], self.root_dir, self.runtime.target)
+            expanded = resolve_command_directories(expanded, self.root_dir)
             command = command_with_language(expanded, self.lang, self.runtime.target) if item.spec.supports_lang else translate_command(expanded, self.runtime.target)
         except ValueError as exc:
             item.lines.append(f"[launch error] {exc}")
             self.on_event("changed", item, None)
             return
+        script_path = None
         try:
+            environment = child_environment(self.uv_path)
+            shell_command = command
+            batch = self.runtime.is_windows and "\n" in command
+            if batch:
+                # cmd /c accepts one command line. Keep all lines in one shell.
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".cmd", encoding="utf-8",
+                                                 newline="\r\n", delete=False) as script:
+                    script_path = Path(script.name)
+                    script.write("@echo off\n@chcp 65001 >nul\n" + command + "\n")
+                shell_command = str(script_path)
+                environment.setdefault("PYTHONIOENCODING", "utf-8")
             item.process = subprocess.Popen(
-                self.runtime.translated_command_args(command),
+                self.runtime.translated_command_args(shell_command),
                 cwd=str(self.root_dir),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 text=True,
                 bufsize=1,
-                env=child_environment(),
+                env=environment,
+                encoding="utf-8" if batch else None,
+                errors="replace",
                 **self.runtime.popen_kwargs(),
             )
         except OSError as exc:
+            if script_path is not None:
+                script_path.unlink(missing_ok=True)
             item.lines.append(f"[launch error] {exc}")
             self.on_event("changed", item, None)
             return
@@ -1085,7 +1185,7 @@ class ProcessManager:
         register_process(build_entry(process.pid, item.spec.name, command, self.root_dir, item.spec.lsl_streams, started_at))
         item.reader = threading.Thread(target=self._read_output, args=(item, process, run_id), daemon=True)
         item.reader.start()
-        item.waiter = threading.Thread(target=self._wait_for_exit, args=(item, process, run_id, started_at), daemon=True)
+        item.waiter = threading.Thread(target=self._wait_for_exit, args=(item, process, run_id, started_at, script_path), daemon=True)
         item.waiter.start()
         self.on_event("changed", item, None)
 
@@ -1096,8 +1196,10 @@ class ProcessManager:
                 self.events.put(("line", item, line.rstrip("\r\n"), run_id))
             stream.close()
 
-    def _wait_for_exit(self, item: ManagedProcess, process: subprocess.Popen, run_id: int, started_at: float) -> None:
+    def _wait_for_exit(self, item: ManagedProcess, process: subprocess.Popen, run_id: int, started_at: float, script_path: Path | None = None) -> None:
         return_code = process.wait()
+        if script_path is not None:
+            script_path.unlink(missing_ok=True)
         if item.run_id == run_id:
             item.return_code = return_code
         self.events.put(("exit", item, str(return_code), run_id))
@@ -1167,6 +1269,7 @@ class ProcessManager:
                     check=False,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    **self.runtime.popen_kwargs(),
                 )
             finally:
                 item.stopping = False
@@ -1724,6 +1827,15 @@ class App(tk.Tk):
         style.map("TButton", background=[("active", "#e7f1ff")], foreground=[("active", "#0b67d1")])
         style.configure("Accent.TButton", font=button_font(self), padding=(18, 11), background="#0b72e7", foreground="#ffffff", borderwidth=0, relief="flat")
         style.map("Accent.TButton", background=[("active", "#075bbd")], foreground=[("active", "#ffffff")])
+        style.configure(
+            "Action.Horizontal.TScrollbar",
+            troughcolor="#f4f7fb",
+            background="#c4d2e0",
+            arrowcolor="#647894",
+            borderwidth=0,
+            arrowsize=10,
+        )
+        style.map("Action.Horizontal.TScrollbar", background=[("active", "#9fb4c9"), ("pressed", "#8da6bf")])
         style.configure("Treeview", background="#ffffff", fieldbackground="#ffffff", foreground="#243954", font=ui_font(self), rowheight=max(40, line_height + 14), borderwidth=0, relief="flat", padding=0, lightcolor="#ffffff", darkcolor="#ffffff")
         style.configure("Treeview.Heading", background="#eef4fb", foreground="#5b708b", font=ui_font(self, 11, "bold"), borderwidth=0, relief="flat", padding=0, lightcolor="#eef4fb", darkcolor="#eef4fb")
         style.map("Treeview", background=[("selected", "#dcecff")], foreground=[("selected", "#0a5fbe")])
@@ -1734,6 +1846,7 @@ class App(tk.Tk):
         self.title(self._t("app_title"))
         for key, text_key in (("integrated_label", "integrated"), ("console_label", "console"),
                               ("root_button", "set_root"), ("import_button", "import_config"),
+                              ("uv_button", "set_uv"),
                               ("export_button", "export_config"), ("process_list_label", "process_list"),
                               ("add_button", "add_process"), ("workflow_button", "add_workflow"), ("group_button", "new_group"),
                               ("output_label", "output"), ("remove_button", "remove")):
@@ -1766,6 +1879,9 @@ class App(tk.Tk):
         # RoundedButton(header, text="设置根目录", command=self._choose_root, width=112, icon="folder")
         self._ui_widgets["root_button"] = RoundedButton(header, text=self._t("set_root"), command=self._choose_root, width=112, icon="folder")
         self._ui_widgets["root_button"].pack(side="right")
+        if self.runtime.is_windows:
+            self._ui_widgets["uv_button"] = RoundedButton(header, text=self._t("set_uv"), command=self._choose_uv, width=86)
+            self._ui_widgets["uv_button"].pack(side="right", padx=(0, 8))
         self._ui_widgets["import_button"] = RoundedButton(header, text=self._t("import_config"), command=self._import_config, width=98, icon="import")
         self._ui_widgets["import_button"].pack(side="right", padx=(0, 8))
         self._ui_widgets["export_button"] = RoundedButton(header, text=self._t("export_config"), command=self._export_config, width=98, icon="save")
@@ -1801,7 +1917,7 @@ class App(tk.Tk):
         self._ui_widgets["group_button"] = RoundedButton(add_inner, text=self._t("new_group"), command=self._add_group, width=108, icon="plus")
         for button in (self._ui_widgets["workflow_button"], self._ui_widgets["add_button"], self._ui_widgets["group_button"]):
             button.pack(side="left", padx=(6, 0))
-        add_scrollbar = ttk.Scrollbar(top, orient="horizontal", command=add_canvas.xview)
+        add_scrollbar = RoundedScrollbar(top, orient="horizontal", command=add_canvas.xview)
         add_canvas.configure(xscrollcommand=add_scrollbar.set)
 
         def refresh_add_canvas(_event=None):
@@ -2401,6 +2517,24 @@ class App(tk.Tk):
         finally:
             self._refreshing_tree = False
         self._refresh_process_list_window()
+
+    def _choose_uv(self):
+        selected = filedialog.askopenfilename(parent=self, title=self._t("set_uv"),
+                                              filetypes=[("uv", "uv.exe")])
+        if not selected:
+            return
+        path = Path(selected)
+        if path.name.lower() != "uv.exe" or not path.is_file():
+            messagebox.showerror(self._t("set_uv"), f"uv.exe: {path}", parent=self)
+            return
+        try:
+            UV_PATH_FILE.parent.mkdir(parents=True, exist_ok=True)
+            UV_PATH_FILE.write_text(str(path), encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror(self._t("save_failed"), str(exc), parent=self)
+            return
+        self.manager.uv_path = path
+        self.status.configure(text=f"uv: {path}")
 
     def _choose_root(self):
         selected = filedialog.askdirectory(initialdir=str(self.root_dir), title=self._t("set_root"))
