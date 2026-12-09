@@ -17,7 +17,7 @@ PROJECT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def collect_assets(target, destination):
-    spec = PROJECT / "packaging" / target / "integrated-term.spec"
+    spec = PROJECT / "packaging" / "integrated-term.spec"
     tree = ast.parse(spec.read_text(encoding="utf-8"))
     analysis = next(node for node in ast.walk(tree)
                     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)

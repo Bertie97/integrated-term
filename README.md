@@ -27,29 +27,17 @@ Windows 命令块使用 `\\` 表示路径分隔符，多行命令使用 `^` 续�
 python3 app.py
 ```
 
-### macOS 打包
+### 默认打包
 
-macOS 使用 PyInstaller 生成原生 ARM64 `.app`，并同时生成便于分发的 ZIP：
+三端使用 `packaging/integrated-term.spec`，从 `app.py` 构建同一个 Qt 工作台。请在目标系统上构建；字体、配置和图标均内置，无需分发 `_internal`。
 
-```bash
-PYTHON_BIN=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 \
-  packaging/macos/build_app.sh
-```
+| 系统 | 构建命令（项目根目录） | 默认产物 |
+| --- | --- | --- |
+| Windows | `./packaging/windows/build_exe.ps1` | `dist/集成终端控制台.exe` |
+| Linux | `bash packaging/linux/build_app.sh` | `dist/集成终端控制台` |
+| macOS | `bash packaging/macos/build_app.sh` | `dist/集成终端控制台`（原生可执行文件，不是 `.app`） |
 
-输出位于 `dist/集成终端控制台.app` 和 `dist/集成终端控制台-macos-arm64.zip`。
-
-### Linux 打包
-
-Linux 使用 PyInstaller `onedir` 打包，避免把 Tk、Font Awesome 资源和窗口控制工具隐藏在单文件临时目录中：
-
-```bash
-python3 -m pip install --user pyinstaller
-bash packaging/linux/build_app.sh
-```
-
-输出位于 `dist/集成终端控制台/`，同时生成 `dist/集成终端控制台-linux.tar.gz`。将目录复制到 Linux 主机后，可把其中的 `.desktop` 文件安装到 `~/.local/share/applications/`；窗口显示/隐藏在 X11 下需要主机安装 `wmctrl` 或 `xdotool`。
-
-程序只依赖 Python 标准库和 Tk。macOS/Linux 会优先用 `script` 为每个进程创建伪终端会话；macOS 上会通过 System Events 隐藏/显示子进程的 Qt/Tk 窗口。若系统未授权“辅助功能”，日志和 PID 管理仍可用，但窗口显示/隐藏需要在系统设置中给终端或 Python 授权。
+Linux/macOS 请先在构建环境运行 `python3 -m pip install -r packaging/qt-requirements.txt pyinstaller`。可用 `PYTHON_BIN` 选择该环境。macOS 可设置 `CODESIGN_IDENTITY` 签名。Windows 的 `build_qt.ps1` 兼容旧调用，构建同一产物。不再默认生成目录版或额外压缩包。
 
 ## 使用
 

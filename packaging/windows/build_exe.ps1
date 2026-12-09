@@ -1,8 +1,10 @@
 $ErrorActionPreference = "Stop"
-$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
-Set-Location $ProjectRoot
-
-py -m pip install --upgrade pyinstaller pillow
-py -m PyInstaller --clean --noconfirm packaging/windows/integrated-term.spec
-
-Write-Host "Built: $ProjectRoot\dist\集成终端控制台.exe"
+Push-Location (Join-Path $PSScriptRoot "../..")
+try {
+    py -m pip install -r packaging/qt-requirements.txt pyinstaller
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    py -m PyInstaller --noconfirm packaging/integrated-term.spec
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} finally {
+    Pop-Location
+}

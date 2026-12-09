@@ -356,11 +356,11 @@ class UiContractTests(unittest.TestCase):
 
     def test_linux_packaging_contract(self):
         packaging = PROJECT_DIR / "packaging" / "linux"
-        self.assertTrue((packaging / "integrated-term.spec").exists())
+        spec = (packaging.parent / "integrated-term.spec").read_text(encoding="utf-8")
         self.assertTrue((packaging / "build_app.sh").exists())
         self.assertTrue((packaging / "integrated-term.desktop").exists())
-        self.assertIn("COLLECT(", (packaging / "integrated-term.spec").read_text())
-        self.assertIn("integrated-term-icon-opaque.png", (packaging / "integrated-term.spec").read_text())
+        self.assertNotIn("COLLECT(", spec)
+        self.assertIn("analysis.binaries, analysis.datas", spec)
         self.assertIn('ProcessDialog(self._dialog_parent()', self.source)
         self.assertIn('GroupRemoveDialog(self._dialog_parent()', self.source)
         self.assertIn('parent=self._dialog_parent()', self.source)
