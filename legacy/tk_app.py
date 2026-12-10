@@ -1242,7 +1242,11 @@ class ProcessManager:
         if group.locked or group not in self.groups or any(item.running for item in group.items):
             return False
         if not remove_items:
-            self.groups[0].items.extend(group.items)
+            target = next((candidate for candidate in self.groups if candidate is not group and (candidate.locked or candidate.name == "无分组")), None)
+            if target is None:
+                target = next((candidate for candidate in self.groups if candidate is not group), None)
+            if target is not None:
+                target.items.extend(group.items)
         self.groups.remove(group)
         return True
 

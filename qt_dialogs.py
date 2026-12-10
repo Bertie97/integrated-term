@@ -8,7 +8,10 @@ from PySide6.QtWidgets import (
     QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout,
 )
 
-from legacy.tk_app import ProcessSpec, is_workflow_command, parse_macro_line, probe_language_support, workflow_plain_text
+from legacy.tk_app import (
+    ProcessSpec, SLEEP_MACRO_TITLE, _apply_macro_arguments, is_workflow_command,
+    parse_duration, parse_macro_line, probe_language_support, workflow_plain_text,
+)
 
 
 class ProcessEditor(QDialog):
@@ -76,12 +79,15 @@ class ProcessEditor(QDialog):
         for item in self.console.manager.items:
             if item.spec is not self.initial:
                 self.available.addItem(f"[{item.spec.localized_name(self.console.lang)}]()")
-        self.available.itemDoubleClicked.connect(lambda row: self.steps.addItem(row.text()))
+        self.available.itemDoubleClicked.connect(lambda row: None if self.readonly else self.steps.addItem(row.text()))
+        self.available.setEnabled(not self.readonly)
         left.addWidget(self.available)
         right.addWidget(QLabel(t("workflow_item")))
         self.stack = QStackedWidget()
         self.steps = QListWidget()
-        self.steps.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.steps.setDragDropMode(
+            QListWidget.DragDropMode.NoDragDrop if self.readonly else QListWidget.DragDropMode.InternalMove
+        )
         self.steps.itemDoubleClicked.connect(self._edit_args)
         self.steps.addItems(self._lines(self.text.toPlainText()))
         self.stack.addWidget(self.steps)
@@ -92,6 +98,7 @@ class ProcessEditor(QDialog):
         self.toggle = QPushButton(t("plain_text_edit"))
         self.toggle.clicked.connect(self._toggle_editor)
         self.remove = QPushButton(t("remove_item"))
+        self.remove.setEnabled(not self.readonly)
         self.remove.clicked.connect(self._remove_step)
         actions.addStretch()
         actions.addWidget(self.toggle)
@@ -103,6 +110,8 @@ class ProcessEditor(QDialog):
         return [line.strip() for line in text.splitlines() if line.strip()]
 
     def _remove_step(self):
+        if self.readonly:
+            return
         if self.steps.currentRow() >= 0:
             self.steps.takeItem(self.steps.currentRow())
 
@@ -124,20 +133,34 @@ class ProcessEditor(QDialog):
             self.steps.addItems(self._lines(self._workflow_source or self.text.toPlainText()))
             self.stack.setCurrentIndex(0)
             self.toggle.setText(t("plain_text_edit"))
-        self.available.setEnabled(self.stack.currentIndex() == 0)
-        self.remove.setEnabled(self.stack.currentIndex() == 0)
+        self.available.setEnabled(not self.readonly and self.stack.currentIndex() == 0)
+        self.remove.setEnabled(not self.readonly and self.stack.currentIndex() == 0)
 
     def _edit_args(self, row):
+        if self.readonly:
+            return
         parsed = parse_macro_line(row.text())
         if parsed is None:
             return
         title, args = parsed
-        label = self.console.tr_key("sleep_seconds") if title.lower() == "sleep" else f"[{title}](...)"
+        label = self.console.tr_key("sleep_seconds") if title.lower() == SLEEP_MACRO_TITLE else f"[{title}](...)"
         value, ok = QInputDialog.getText(self, self.windowTitle(), label, text=args)
-        if ok:
-            row.setText(f"[{title}]({value.strip()})")
+        if not ok:
+            return
+        updated = value.strip()
+        try:
+            if title.lower() == SLEEP_MACRO_TITLE:
+                parse_duration(updated)
+            else:
+                _apply_macro_arguments("", updated)
+        except ValueError as exc:
+            QMessageBox.warning(self, self.console.tr_key("incomplete"), str(exc))
+            return
+        row.setText(f"[{title}]({updated})")
 
     def _save(self):
+        if self.readonly:
+            return
         name, command = self.name.text().strip(), self._command()
         t = self.console.tr_key
         if not name or not command:
@@ -154,3 +177,32 @@ class ProcessEditor(QDialog):
         if not self.workflow and self.supports.isChecked():
             setattr(self.result, self.other_key, self.other_name.text().strip() or None)
         self.accept()
+
+
+class GroupRemoveDialog(QDialog):
+    def __init__(self, console, group_count: int):
+        super().__init__(console.dialog_parent())
+        t = console.tr_key
+        self.result = "cancel"
+        self.setWindowTitle(t("remove_group"))
+        self.setModal(True)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(t("remove_group_question", count=group_count)))
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        self.release_button = QPushButton(t("release"))
+        self.cancel_button = QPushButton(t("no"))
+        self.delete_button = QPushButton(t("yes"))
+        self.release_button.clicked.connect(lambda: self._choose("release"))
+        self.cancel_button.clicked.connect(lambda: self._choose("cancel"))
+        self.delete_button.clicked.connect(lambda: self._choose("delete"))
+        for button in (self.release_button, self.cancel_button, self.delete_button):
+            buttons.addWidget(button)
+        layout.addLayout(buttons)
+
+    def _choose(self, value: str):
+        self.result = value
+        if value == "cancel":
+            self.reject()
+        else:
+            self.accept()
