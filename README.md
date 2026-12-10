@@ -37,7 +37,7 @@ python3 app.py
 | Linux | `bash packaging/linux/build_app.sh` | `dist/集成终端控制台` |
 | macOS | `bash packaging/macos/build_app.sh` | `dist/集成终端控制台`（原生可执行文件，不是 `.app`） |
 
-Linux/macOS 请先在构建环境运行 `python3 -m pip install -r packaging/qt-requirements.txt pyinstaller`。可用 `PYTHON_BIN` 选择该环境。macOS 可设置 `CODESIGN_IDENTITY` 签名。Windows 的 `build_qt.ps1` 兼容旧调用，构建同一产物。不再默认生成目录版或额外压缩包。
+Linux/macOS 请先在构建环境运行 `python3 -m pip install -r packaging/qt-requirements.txt pyinstaller`。Linux（X11）还需系统已安装 `libxcb-cursor0`（例如 Debian/Ubuntu 运行 `sudo apt-get install libxcb-cursor0`）。可用 `PYTHON_BIN` 选择该环境。macOS 可设置 `CODESIGN_IDENTITY` 签名。Windows 的 `build_qt.ps1` 兼容旧调用，构建同一产物。不再默认生成目录版或额外压缩包。
 
 ## 使用
 
