@@ -6,7 +6,7 @@ project = Path(SPECPATH).resolve().parent
 icon = str(project / "assets" / "integrated-term-icon.ico") if sys.platform == "win32" else None
 analysis = Analysis(
     [str(project / "app.py")], pathex=[str(project)],
-    datas=[(str(project / "processes.json"), "."), (str(project / "assets"), "assets")],
+    datas=[(str(project / "packaging" / "defaults" / "processes.json"), "packaging/defaults"), (str(project / "assets"), "assets")],
 )
 analysis.datas = [entry for entry in analysis.datas if not Path(entry[0]).name.startswith("._")]
 pyz = PYZ(analysis.pure)

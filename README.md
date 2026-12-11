@@ -24,7 +24,7 @@ Windows 命令块使用 `\\` 表示路径分隔符，多行命令使用 `^` 续�
 ## 启动
 
 ```bash
-python3 app.py
+uv run --locked --with-requirements packaging/qt-requirements.txt python app.py
 ```
 
 ### 默认打包

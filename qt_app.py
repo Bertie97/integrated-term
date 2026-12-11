@@ -28,7 +28,7 @@ def resource_path(relative):
     return Path(getattr(sys, "_MEIPASS", APP_DIR)) / relative
 
 
-BUNDLED_CONFIG_PATH = resource_path("processes.json")
+BUNDLED_CONFIG_PATH = resource_path("packaging/defaults/processes.json")
 
 
 def install_app_font():
