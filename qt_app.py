@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QTimer, Qt
+from PySide6.QtCore import QMimeData, QRectF, QTimer, Qt
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor, QWheelEvent
 from PySide6.QtWidgets import (
@@ -119,6 +119,8 @@ class ProcessTree(QTreeWidget):
     def __init__(self, console):
         super().__init__()
         self.console = console
+        self.press_pos = None
+        self._double_process = False
 
     def wheelEvent(self, event: QWheelEvent):
         # Keep high-resolution trackpad deltas instead of converting them to rows.
@@ -131,14 +133,54 @@ class ProcessTree(QTreeWidget):
             super().wheelEvent(event)
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.press_pos = event.position().toPoint()
+            self._double_process = False
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
         pos = event.position().toPoint()
         row = self.itemAt(pos)
-        if event.button() == Qt.MouseButton.LeftButton and row and self.columnAt(pos.x()) == 1:
-            item = row.data(0, Qt.ItemDataRole.UserRole)
-            if isinstance(item, ManagedProcess):
-                self.console._cycle_gui([item], item.gui_mode)
-                return
-        super().mousePressEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and row and isinstance(row.data(0, Qt.ItemDataRole.UserRole), ManagedProcess):
+            self.mousePressEvent(event)
+            self._double_process = True
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def mimeTypes(self):
+        return ['application/x-integrated-term-row']
+
+    def mimeData(self, items):
+        # Internal drops resolve the selection directly; never serialize process handles.
+        data = QMimeData()
+        data.setData(self.mimeTypes()[0], b'row')
+        return data
+
+    def startDrag(self, actions):
+        try:
+            super().startDrag(actions)
+        finally:
+            # Native drags can consume the release, even when cancelled.
+            self.press_pos = None
+
+    def mouseReleaseEvent(self, event):
+        pos = event.position().toPoint()
+        start = self.press_pos
+        super().mouseReleaseEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton or start is None:
+            return
+        self.press_pos = None
+        row = self.itemAt(pos)
+        if (pos - start).manhattanLength() >= QApplication.startDragDistance() or row is not self.itemAt(start):
+            return
+        item = row.data(0, Qt.ItemDataRole.UserRole) if row else None
+        if isinstance(item, ManagedProcess) and self.columnAt(pos.x()) == self.columnAt(start.x()) == 1:
+            if not self._double_process:
+                self.console._cycle_gui([item])
+        elif self._double_process and row:
+            self.console._activate_row(row, self.columnAt(pos.x()))
+        else:
+            self.console._selection_changed()
 
     def keyPressEvent(self, event):
         if self.state() != QAbstractItemView.State.EditingState and not event.modifiers():
@@ -242,6 +284,9 @@ class QtConsole(QMainWindow):
         self._rendering_tree = False
         self._hold_started = None
         self._active_log = None
+        self._window_selection = set()
+        self._window_focus = None
+        self._status_flashes = {}
         self._log_snapshot = []
         self._terminal_snapshot = []
         self._log_dirty = False
@@ -663,7 +708,32 @@ class QtConsole(QMainWindow):
                 self.tree.editItem(row, 0)
             return
         if isinstance(value, ManagedProcess):
-            self.manager.stop(value) if value.running else self._start_item(value)
+            if value.stopping:
+                return
+            if not value.running:
+                self._start_item(value)
+                return
+            key = id(value)
+            timer = self._status_flashes.get(key)
+            if timer is None:
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                def restore():
+                    self._status_flashes.pop(key, None)
+                    self._paint_status_flash(key, False)
+                    timer.deleteLater()
+                timer.timeout.connect(restore)
+                self._status_flashes[key] = timer
+            self._paint_status_flash(key, True)
+            timer.start(280)
+
+    def _paint_status_flash(self, key, active):
+        row = self.rows.get(key)
+        if row is not None:
+            font = row.font(2)
+            font.setBold(active)
+            row.setFont(2, font)
+            row.setData(2, Qt.ItemDataRole.BackgroundRole, QColor('#c6efd6') if active else None)
 
     def _item_changed(self, row, column):
         if self._rendering_tree or column != 0:
@@ -865,25 +935,32 @@ class QtConsole(QMainWindow):
         return id(item) in selected_ids and item.running
 
     def _sync_gui_visibility(self, focus_item=None):
-        selected_ids = {id(proc) for proc in self._selected_processes()}
+        if self.tree.press_pos is not None:
+            return
+        selected_ids = self._window_selection
         for item in self.manager.items:
             if item.running:
                 visible = self._desired_gui_visibility(item, selected_ids)
                 self.window_controller.set_visible(item, visible, focus=visible and item is focus_item)
 
     def _focus_selected_window(self, item):
-        selected_ids = {id(proc) for proc in self._selected_processes()}
+        if self.tree.press_pos is not None:
+            return
+        selected_ids = self._window_selection
         if item.running and id(item) in selected_ids and self._desired_gui_visibility(item, selected_ids):
             self.window_controller.set_visible(item, True, focus=True)
 
     def _toggle_gui(self):
-        selected = list(self._selected_processes())
+        self._cycle_gui(list(self._selected_processes()))
+
+    def _cycle_gui(self, selected):
         if not selected:
             return
         for item in selected:
             item.gui_mode = {"auto": "show", "show": "hide", "hide": "auto"}[item.gui_mode]
         self._save_config()
-        self._sync_gui_visibility(focus_item=self._active_log)
+        self._window_selection = {id(proc) for proc in self._selected_processes()}
+        self._window_focus = self._active_log
         self._refresh_status()
 
     def _toggle_terminal(self):
@@ -1107,7 +1184,10 @@ class QtConsole(QMainWindow):
             self._log_snapshot = []
             self.log.clear()
             self._render_log()
-        self._sync_gui_visibility(focus_item=item)
+        if self.tree.press_pos is None:
+            self._window_selection = {id(proc) for proc in self._selected_processes()}
+            self._window_focus = item
+            self._sync_gui_visibility(focus_item=item)
         self._update_buttons()
 
     def _update_buttons(self):
@@ -1171,7 +1251,7 @@ class QtConsole(QMainWindow):
             row.setText(1, gui_icons.get(item.gui_mode, "◩"))
             row.setText(2, state)
             row.setText(3, str(item.process.pid) if item.running else "-")
-        self._sync_gui_visibility(focus_item=self._active_log)
+        self._sync_gui_visibility(focus_item=self._window_focus)
         self._update_buttons()
 
     @staticmethod

@@ -584,6 +584,58 @@ class QtConsoleTests(unittest.TestCase):
                 window.close()
                 window.deleteLater()
 
+    def test_process_pointer_gestures(self):
+        from unittest.mock import MagicMock
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from qt_app import QtConsole
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'processes.json'
+            path.write_text(json.dumps({'root_dir': directory, 'groups': [{'name': 'G', 'processes': [
+                {'name': 'P', 'command': 'echo test'}]}]}))
+            window = QtConsole(path)
+            item, = window.manager.items
+            try:
+                window.show()
+                tree = window.tree
+                tree.expandAll()
+                self.application.processEvents()
+                row = window.rows[id(item)]
+                pos = QPoint(tree.columnWidth(0) // 2, tree.visualItemRect(row).center().y())
+                left = Qt.MouseButton.LeftButton
+                view = tree.viewport()
+                item.process = MagicMock(pid=1234)
+                item.process.poll.return_value = None
+                with patch.object(window.window_controller, 'set_visible') as visible, \
+                     patch.object(window.manager, 'start') as start, patch.object(window.manager, 'stop') as stop:
+                    QTest.mousePress(view, left, pos=pos)
+                    window._refresh_status()
+                    dest = pos + QPoint(30, 0)
+                    QTest.mouseMove(view, dest)
+                    QTest.mouseRelease(view, left, pos=dest)
+                    visible.assert_not_called()
+                    QTest.mousePress(view, left, pos=pos)
+                    visible.assert_not_called()
+                    QTest.mouseRelease(view, left, pos=pos)
+                    visible.assert_any_call(item, True, focus=True)
+                    QTest.mouseDClick(view, left, pos=pos)
+                    QTest.mouseRelease(view, left, pos=pos)
+                    self.assertTrue(row.font(2).bold())
+                    self.assertEqual(row.text(2), window.tr_key('running'))
+                    QTest.qWait(400)
+                    self.assertFalse(row.font(2).bold())
+                    stop.assert_not_called()
+                    start.assert_not_called()
+                    item.process = None
+                    QTest.mouseDClick(view, left, pos=pos)
+                    QTest.mouseRelease(view, left, pos=pos)
+                    start.assert_called_once_with(item)
+            finally:
+                item.process = None
+                window.close()
+                window.deleteLater()
+
     def test_gui_visibility_controller_syncs_on_selection_and_toggle(self):
         from unittest.mock import MagicMock
         from qt_app import QtConsole
