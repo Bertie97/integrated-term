@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QRectF, QTimer, Qt
+from PySide6.QtCore import QEvent, QMimeData, QRectF, QTimer, Qt
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor, QWheelEvent
 from PySide6.QtWidgets import (
@@ -466,7 +466,8 @@ class QtConsole(QMainWindow):
 
     def _quit_shortcut(self, window):
         key = QKeySequence("Ctrl+Q")
-        QShortcut(key, window, self.close)
+        shortcut = QShortcut(key, window, self.close)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     def _resize_add_actions(self):
         buttons = self.add_actions.widget()
@@ -966,28 +967,25 @@ class QtConsole(QMainWindow):
     def _toggle_terminal(self):
         if self.terminal is None:
             self.terminal = self._new_log()
+            self.terminal.setParent(self.dialog_parent(), Qt.WindowType.Tool)
+            self.terminal.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
             self.terminal.setStyleSheet(STYLE)
             self.terminal.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-            self.terminal.destroyed.connect(self._clear_terminal_ref)
-            original_close = self.terminal.close
-            def close_terminal():
-                terminal = self.terminal
-                self._clear_terminal_ref()
-                original_close()
-                if terminal is not None:
-                    terminal.deleteLater()
-            self.terminal.close = close_terminal
+            self.terminal.installEventFilter(self)
             self.terminal.setWindowTitle(self.tr_key("terminal_output"))
             self.terminal.resize(700, 420)
-            self._quit_shortcut(self.terminal)
+            shortcut = QShortcut(QKeySequence("Ctrl+Q"), self.terminal, self.terminal.close)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             self._terminal_snapshot = []
         self._render_terminal_log(reset=True)
         self.terminal.show()
         self.terminal.raise_()
 
-    def _clear_terminal_ref(self):
-        self.terminal = None
-        self._terminal_snapshot = []
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Close and watched is self.terminal:
+            self.terminal = None
+            self._terminal_snapshot = []
+        return super().eventFilter(watched, event)
 
     def _pin(self):
         if self.pinned is not None and self.pinned.isVisible():

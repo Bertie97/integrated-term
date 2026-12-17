@@ -548,6 +548,8 @@ class QtConsoleTests(unittest.TestCase):
                 window.deleteLater()
 
     def test_pinned_window_hosts_full_process_panel_and_restores_on_unpin(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
         from qt_app import QtConsole
 
         with tempfile.TemporaryDirectory() as directory, patch("app.prune_registry"):
@@ -570,6 +572,24 @@ class QtConsoleTests(unittest.TestCase):
                 self.assertTrue(window.terminal_button.isVisible())
                 self.assertFalse(window.add_actions.isVisible())
                 self.assertIs(window.dialog_parent(), window.pinned)
+
+                window.tree.setCurrentItem(window.rows[id(window.manager.items[0])])
+                window.terminal_button.click()
+                panel = window.terminal
+                self.assertIs(panel.parentWidget(), window.pinned)
+                self.assertFalse(panel.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose))
+                panel.windowHandle().close()
+                self.application.processEvents()
+                self.assertIsNone(window.terminal)
+                self.assertTrue(window.pinned.isVisible())
+                window.manager.items[0].lines.append('after close')
+                window.terminal_button.click()
+                self.assertEqual(window.terminal.toPlainText(), 'after close')
+                window.terminal.activateWindow()
+                self.application.processEvents()
+                QTest.keyClick(window.terminal, Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
+                self.assertIsNone(window.terminal)
+                self.assertTrue(window.pinned.isVisible())
 
                 # Clicking pin_button again inside pinned window unpins back to main window.
                 window.pin_button.click()
